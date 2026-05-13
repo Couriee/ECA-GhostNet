@@ -100,20 +100,29 @@ class GhostBottleneck(nn.Module):
         residual = self.shortcut(residual)
         return out + residual
 
-class MultiScaleGAP(nn.Module):
-    def __init__(self, scales=(1, 2, 4)):
-        super().__init__()
-        self.scales = scales
-        self.pools = nn.ModuleList([nn.AdaptiveAvgPool2d(scale) for scale in scales])
+# class MultiScaleGAP(nn.Module):
+#     def __init__(self, scales=(1, 2, 4)):
+#         super().__init__()
+#         self.scales = scales
+#         self.pools = nn.ModuleList([nn.AdaptiveAvgPool2d(scale) for scale in scales])
 
-    @property
-    def out_multiplier(self):
-        return sum(scale * scale for scale in self.scales)
+#     @property
+#     def out_multiplier(self):
+#         return sum(scale * scale for scale in self.scales)
+
+#     def forward(self, x):
+#         return torch.cat([pool(x).flatten(1) for pool in self.pools], dim=1)
+class MultiScaleGAP(nn.Module):
+    def __init__(self, in_channels, scales=(1, 2, 4)):
+        super().__init__()
+        self.pools = nn.ModuleList([nn.AdaptiveAvgPool2d(s) for s in scales])
+        self.weights = nn.Parameter(torch.ones(len(scales)) / len(scales))
 
     def forward(self, x):
-        return torch.cat([pool(x).flatten(1) for pool in self.pools], dim=1)
-
-
+        feats = [p(x).mean([-2, -1]) for p in self.pools]
+        w = self.weights.softmax(0)
+        return sum(w[i] * feats[i] for i in range(len(feats)))
+    
 # -------------------- GhostNetV1 + ECA --------------------
 class GhostNetV1(nn.Module):
     def __init__(self, num_classes=4, act=nn.ReLU):
@@ -139,12 +148,7 @@ class GhostNetV1(nn.Module):
         self.conv2 = nn.Conv2d(96, 576, 1, bias=False)
         self.bn2 = nn.BatchNorm2d(576)
         self.act2 = act(inplace=True)
-        self.gap = MultiScaleGAP(scales=(1, 2, 4))
-        self.ms_reduce = nn.Sequential(
-            nn.Linear(576 * self.gap.out_multiplier, 576, bias=False),
-            nn.BatchNorm1d(576),
-            act(inplace=True),
-        )
+        self.gap = nn.AdaptiveAvgPool2d(1)
         self.linear3 = nn.Linear(576, 1280, bias=False)
         self.bn3 = nn.BatchNorm1d(1280)
         self.act3 = act(inplace=True)
@@ -170,7 +174,6 @@ class GhostNetV1(nn.Module):
         out = self.act1(self.bn1(self.conv1(x)))
         out = self.stages(out)
         out = self.act2(self.bn2(self.conv2(out)))
-        out = self.gap(out)
-        out = self.ms_reduce(out)
+        out = self.gap(out).flatten(1)
         out = self.drop(self.act3(self.bn3(self.linear3(out))))
         return self.linear4(out)
