@@ -1,76 +1,77 @@
 import torch
+import math
 import torch.nn as nn
 from torch.nn import init
 
-# -------------------- Ghost Module --------------------
+def _make_divisible(v, divisor=4, min_value=None):
+    if min_value is None:
+        min_value = divisor
+    new_v = max(min_value, int(v + divisor / 2) // divisor * divisor)
+    if new_v < 0.9 * v:
+        new_v += divisor
+    return new_v
+
 class GhostModule(nn.Module):
     def __init__(self, inp, oup, kernel_size=1, ratio=2, dw_size=3, stride=1, relu=True):
         super(GhostModule, self).__init__()
         self.oup = oup
-        init_channels = min(max(oup // ratio, 8), oup)
-        new_channels  = oup - init_channels
-        self.use_cheap = new_channels > 0
-
+        init_channels = math.ceil(oup / ratio)
+        new_channels = init_channels * (ratio - 1)
         self.primary_conv = nn.Sequential(
-            nn.Conv2d(inp, init_channels, kernel_size, stride, kernel_size//2, bias=False),
+            nn.Conv2d(inp, init_channels, kernel_size, stride, kernel_size // 2, bias=False),
             nn.BatchNorm2d(init_channels),
             nn.ReLU(inplace=True) if relu else nn.Identity(),
         )
-
-        if self.use_cheap:
-            larger = dw_size + 2
-            # 两路各输出完整 new_channels，均值融合，无通道整除约束
-            self.cheap_op1 = nn.Sequential(
-                nn.Conv2d(init_channels, new_channels, dw_size, 1, dw_size//2,
-                          groups=init_channels, bias=False),
-                nn.BatchNorm2d(new_channels),
-                nn.ReLU(inplace=True) if relu else nn.Identity(),
-            )
-            self.cheap_op2 = nn.Sequential(
-                nn.Conv2d(init_channels, new_channels, larger, 1, larger//2,
-                          groups=init_channels, bias=False),
-                nn.BatchNorm2d(new_channels),
-                nn.ReLU(inplace=True) if relu else nn.Identity(),
-            )
+        self.cheap_operation = nn.Sequential(
+            nn.Conv2d(init_channels, new_channels, dw_size, 1, dw_size // 2,
+                      groups=init_channels, bias=False),
+            nn.BatchNorm2d(new_channels),
+            nn.ReLU(inplace=True) if relu else nn.Identity(),
+        )
 
     def forward(self, x):
         x1 = self.primary_conv(x)
-        if not self.use_cheap:
-            return x1[:, :self.oup, :, :]
-        x2 = (self.cheap_op1(x1) + self.cheap_op2(x1)) * 0.5
+        x2 = self.cheap_operation(x1)
         return torch.cat([x1, x2], dim=1)[:, :self.oup, :, :]
-# -------------------- Ghost Bottleneck（无注意力）--------------------
+
+class ConvBnAct(nn.Module):
+    def __init__(self, in_chs, out_chs, kernel_size=1, stride=1, act=nn.ReLU):
+        super().__init__()
+        self.conv = nn.Conv2d(in_chs, out_chs, kernel_size, stride,
+                              kernel_size // 2, bias=False)
+        self.bn = nn.BatchNorm2d(out_chs)
+        self.act = act(inplace=True)
+
+    def forward(self, x):
+        return self.act(self.bn(self.conv(x)))
 
 class GhostBottleneck(nn.Module):
     def __init__(self, kernel_size, in_size, expand_size, out_size, act, stride):
         super(GhostBottleneck, self).__init__()
-        self.stride = stride
- 
-        self.ghost1  = GhostModule(in_size, expand_size, relu=True)
-        self.conv_dw = nn.Conv2d(expand_size, expand_size, kernel_size, stride=stride,
-                                 padding=kernel_size//2, groups=expand_size, bias=False)
-        self.bn_dw   = nn.BatchNorm2d(expand_size)
-        self.act_dw  = act(inplace=True)
-        self.ghost2  = GhostModule(expand_size, out_size, relu=False)
- 
-        self.shortcut = nn.Identity()
-        if stride == 1 and in_size != out_size:
+        self.ghost1 = GhostModule(in_size, expand_size, relu=True)
+        if stride > 1:
+            self.conv_dw = nn.Conv2d(expand_size, expand_size, kernel_size, stride=stride,
+                                     padding=kernel_size // 2, groups=expand_size, bias=False)
+            self.bn_dw = nn.BatchNorm2d(expand_size)
+        else:
+            self.conv_dw = None
+            self.bn_dw = None
+        self.ghost2 = GhostModule(expand_size, out_size, relu=False)
+        if stride == 1 and in_size == out_size:
+            self.shortcut = nn.Identity()
+        else:
             self.shortcut = nn.Sequential(
-                nn.Conv2d(in_size, out_size, 1, bias=False),
-                nn.BatchNorm2d(out_size)
-            )
-        elif stride == 2:
-            self.shortcut = nn.Sequential(
-                nn.Conv2d(in_size, in_size, kernel_size, stride=2,
-                          padding=kernel_size//2, groups=in_size, bias=False),
+                nn.Conv2d(in_size, in_size, kernel_size, stride=stride,
+                          padding=kernel_size // 2, groups=in_size, bias=False),
                 nn.BatchNorm2d(in_size),
                 nn.Conv2d(in_size, out_size, 1, bias=False),
-                nn.BatchNorm2d(out_size)
+                nn.BatchNorm2d(out_size),
             )
- 
+
     def forward(self, x):
         out = self.ghost1(x)
-        out = self.act_dw(self.bn_dw(self.conv_dw(out)))
+        if self.conv_dw is not None:
+            out = self.bn_dw(self.conv_dw(out))
         out = self.ghost2(out)
         return out + self.shortcut(x)
 
@@ -85,37 +86,44 @@ class MultiScaleGAP(nn.Module):
         w = self.weights.softmax(0)
         return sum(w[i] * feats[i] for i in range(len(feats)))
 
-
-# -------------------- GhostNetV1 --------------------
 class GhostNetV1(nn.Module):
-    def __init__(self, num_classes=3, act=nn.ReLU):
+    def __init__(self, num_classes=3, act=nn.ReLU, width=1.0, dropout=0.2):
         super().__init__()
-        self.conv1 = nn.Conv2d(3, 16, 3, stride=2, padding=1, bias=False)
-        self.bn1 = nn.BatchNorm2d(16)
+        cfgs = [
+            [3, 16, 16, 1],
+            [3, 48, 24, 2],
+            [3, 72, 24, 1],
+            [5, 72, 40, 2],
+            [5, 120, 40, 1],
+            [3, 240, 80, 2],
+            [3, 200, 80, 1],
+            [3, 184, 80, 1],
+            [3, 184, 80, 1],
+            [3, 480, 112, 1],
+            [3, 672, 112, 1],
+            [5, 672, 160, 2],
+            [5, 960, 160, 1],
+            [5, 960, 160, 1],
+            [5, 960, 160, 1],
+            [5, 960, 160, 1],
+        ]
+        input_channel = _make_divisible(16 * width, 4)
+        self.conv1 = nn.Conv2d(3, input_channel, 3, stride=2, padding=1, bias=False)
+        self.bn1 = nn.BatchNorm2d(input_channel)
         self.act1 = act(inplace=True)
-
-        self.stages = nn.Sequential(
-            GhostBottleneck(3, 16, 16, 16, act, 2),
-            GhostBottleneck(3, 16, 72, 24, act, 2),
-            GhostBottleneck(3, 24, 88, 24, act, 1),
-            GhostBottleneck(5, 24, 96, 40, act, 2),
-            GhostBottleneck(5, 40, 240, 40, act, 1),
-            GhostBottleneck(5, 40, 240, 40, act, 1),
-            GhostBottleneck(5, 40, 120, 48, act, 1),
-            GhostBottleneck(5, 48, 144, 48, act, 1),
-            GhostBottleneck(5, 48, 288, 96, act, 2),
-            GhostBottleneck(5, 96, 576, 96, act, 1),
-            GhostBottleneck(5, 96, 576, 96, act, 1),
-        )
-
-        self.conv2 = nn.Conv2d(96, 576, 1, bias=False)
-        self.bn2 = nn.BatchNorm2d(576)
+        layers = []
+        for k, exp_size, c, s in cfgs:
+            output_channel = _make_divisible(c * width, 4)
+            hidden_channel = _make_divisible(exp_size * width, 4)
+            layers.append(GhostBottleneck(k, input_channel, hidden_channel, output_channel, act, s))
+            input_channel = output_channel
+        output_channel = _make_divisible(960 * width, 4)
+        layers.append(ConvBnAct(input_channel, output_channel, 1, act=act))
+        self.stages = nn.Sequential(*layers)
+        self.gap = MultiScaleGAP(output_channel)
+        self.linear3 = nn.Linear(output_channel, 1280, bias=True)
         self.act2 = act(inplace=True)
-        self.gap = MultiScaleGAP(576)
-        self.linear3 = nn.Linear(576, 1280, bias=False)
-        self.bn3 = nn.BatchNorm1d(1280)
-        self.act3 = act(inplace=True)
-        self.drop = nn.Dropout(0.2)
+        self.drop = nn.Dropout(dropout)
         self.linear4 = nn.Linear(1280, num_classes)
         self.init_params()
 
@@ -125,7 +133,7 @@ class GhostNetV1(nn.Module):
                 init.kaiming_normal_(m.weight, mode='fan_out')
                 if m.bias is not None:
                     init.constant_(m.bias, 0)
-            elif isinstance(m, nn.BatchNorm2d):
+            elif isinstance(m, (nn.BatchNorm2d, nn.BatchNorm1d)):
                 init.constant_(m.weight, 1)
                 init.constant_(m.bias, 0)
             elif isinstance(m, nn.Linear):
@@ -136,8 +144,6 @@ class GhostNetV1(nn.Module):
     def forward(self, x):
         out = self.act1(self.bn1(self.conv1(x)))
         out = self.stages(out)
-        out = self.act2(self.bn2(self.conv2(out)))
         out = self.gap(out)
-        out = self.drop(self.act3(self.bn3(self.linear3(out))))
+        out = self.drop(self.act2(self.linear3(out)))
         return self.linear4(out)
-    
