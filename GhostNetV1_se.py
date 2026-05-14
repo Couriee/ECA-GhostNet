@@ -15,9 +15,11 @@ class SeModule(nn.Module):
             nn.Conv2d(expand_size, in_size, kernel_size=1, bias=False),
             nn.Hardsigmoid()
         )
+        self.se_scale = nn.Parameter(torch.zeros(1))
 
     def forward(self, x):
-        return x * self.se(x)
+        gate = self.se(x)
+        return x * (1.0 + self.se_scale * (gate - 0.5) * 2.0)
 
 # -------------------- Ghost Module 核心 --------------------
 class GhostModule(nn.Module):

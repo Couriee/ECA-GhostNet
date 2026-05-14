@@ -24,10 +24,10 @@ DATA_PATH = r"./dataset/Fire Detection.v1"
 DATA_SET = "FIRE_SMOKE_V2"
 
 INPUT_SIZE = 224
-BATCH_SIZE = 32
-EPOCHS = 100
+BATCH_SIZE = 64
+EPOCHS = 120
 
-LR = 0.0005   #0.0001
+LR = 0.001  #0.0001
 WEIGHT_DECAY = 0.0001
 
 OUTPUT_DIR = f"./new_codex_{ttype}_new_150__mu"
@@ -145,14 +145,24 @@ def test(model, loader, criterion, device):
 def get_param_groups(model, attn_type: str = "none"):
     attn_keys_map = {
         "cbam": ['fc1', 'fc2', 'sp_conv'],
-        "se":   ['se.se'],
-        "eca":  ['eca.conv'],
+        "se":   ['se.se', 'se_scale'],
+        "eca":  [],
         "none": [],
     }
     attn_keys = attn_keys_map.get(attn_type, [])
+    attn_param_ids = set()
+    if attn_type == "eca":
+        for module in model.modules():
+            if module.__class__.__name__ == "ECAModule":
+                attn_param_ids.update(id(p) for p in module.parameters())
+    elif attn_type == "se":
+        for module in model.modules():
+            if module.__class__.__name__ == "SeModule":
+                attn_param_ids.update(id(p) for p in module.parameters())
+
     attn_params, base_params = [], []
     for name, p in model.named_parameters():
-        if attn_keys and any(k in name for k in attn_keys):
+        if id(p) in attn_param_ids or (attn_keys and any(k in name for k in attn_keys)):
             attn_params.append(p)
         else:
             base_params.append(p)
@@ -160,7 +170,7 @@ def get_param_groups(model, attn_type: str = "none"):
     print(f"[{attn_type.upper()}] 注意力参数量: {sum(p.numel() for p in attn_params):,}")
     print(f"[{attn_type.upper()}] 骨干参数量:   {sum(p.numel() for p in base_params):,}")
 
-    attn_lr_map = {"cbam": 5e-4, "se": 5e-4, "eca": 1e-3, "none": 1e-4}
+    attn_lr_map = {"cbam": 2e-4, "se": 2e-4, "eca": 2e-4, "none": 1e-4}
     attn_lr = attn_lr_map.get(attn_type, 5e-4)
 
     if not attn_params:
