@@ -11,7 +11,7 @@ from pathlib import Path
 from torch.utils.tensorboard import SummaryWriter
 
 from dataset import build_dataset
-from GhostNetV1_eca_mu import GhostNetV1
+from GhostNetV1_eca import GhostNetV1
 
 ttype = "eca"  # "cbam" | "se" | "eca" | "none"
 
@@ -20,8 +20,8 @@ ttype = "eca"  # "cbam" | "se" | "eca" | "none"
 # DATA_PATH = r"./dataset/FIRE-SMOKE-DATASET"
 
 # DATA_SET = "FIRE_SMOKE"
-DATA_PATH = r"./dataset/Fire Detection.v1"
-DATA_SET = "FIRE_SMOKE_V2"
+DATA_PATH = r"./dataset/Fire Detection_split"
+DATA_SET = "FIRE_SMOKE_PRESPLIT"
 
 INPUT_SIZE = 224
 BATCH_SIZE = 64
@@ -30,7 +30,7 @@ EPOCHS = 120
 LR = 0.001  #0.0001
 WEIGHT_DECAY = 0.0001
 
-OUTPUT_DIR = f"./new_codex_{ttype}_new_150__mu"
+OUTPUT_DIR = f"./——————————————new_codex_{ttype}_new_120__2"
 DEVICE = "cuda"
 NUM_WERS = 12
 SEED = 42
@@ -147,8 +147,8 @@ def get_param_groups(model, attn_type: str = "none"):
         "cbam": ['fc1', 'fc2', 'sp_conv'],
         "se":   ['se.se', 'se_scale'],
         "eca":  [],
-        "none": [],
-    }
+         "cbam": ['channel_att.mlp', 'spatial_att.conv'],   
+         }
     attn_keys = attn_keys_map.get(attn_type, [])
     attn_param_ids = set()
     if attn_type == "eca":

@@ -111,47 +111,34 @@ def build_dataset(is_train, args):
         root = args.data_path
         nb_classes = 3
 
-        # 训练集：从 Train 分 80%
-        # 验证集：从 Train 分 20%
-        # 测试集：独立 Test 文件夹
-
         if is_train == "train":
             dataset = datasets.ImageFolder(os.path.join(root, "Train"), transform=transform)
             train_len = int(0.8 * len(dataset))
             val_len = len(dataset) - train_len
             dataset, _ = random_split(dataset, [train_len, val_len], generator=torch.Generator().manual_seed(42))
             print(f"✅ 训练集: {len(dataset)}")
-
         elif is_train == "val":
             dataset = datasets.ImageFolder(os.path.join(root, "Train"), transform=transform)
             train_len = int(0.8 * len(dataset))
             val_len = len(dataset) - train_len
             _, dataset = random_split(dataset, [train_len, val_len], generator=torch.Generator().manual_seed(42))
             print(f"✅ 验证集: {len(dataset)}")
-
         else:
             dataset = datasets.ImageFolder(os.path.join(root, "Test"), transform=transform)
             print(f"✅ 测试集: {len(dataset)}")
-
         print(f"📊 类别: ['Fire', 'Neutral', 'Smoke']")
         return dataset, nb_classes
 
     elif args.data_set == "FIRE_SMOKE_V2":
-        # 新的四分类数据集：fire, fire_smoke, other, smoke
         root = args.data_path
         nb_classes = 4
-        
-        # 加载所有数据
         full_dataset = datasets.ImageFolder(root, transform=transform)
-        
-        # 分割训练集、验证集和测试集：80% / 10% / 10%
         train_ds, val_ds, test_ds = stratified_split(
             full_dataset,
             train_ratio=0.8,
             val_ratio=0.1,
             seed=42
         )
-        
         if is_train == "train":
             dataset = train_ds
             print(f"✅ 训练集: {len(dataset)}")
@@ -161,25 +148,42 @@ def build_dataset(is_train, args):
         else:
             dataset = test_ds
             print(f"✅ 测试集: {len(dataset)}")
-        
         print(f"📊 类别: {full_dataset.classes}")
+        return dataset, nb_classes
+
+    elif args.data_set == "FIRE_SMOKE_PRESPLIT":
+        # 直接读取已经物理划分好的文件夹（train/val/test）
+        root = args.data_path
+        # 自动检测类别数（以 train 子目录为准）
+        temp_ds = datasets.ImageFolder(os.path.join(root, "train"), transform=None)
+        nb_classes = len(temp_ds.classes)
+        if is_train == "train":
+            dataset = datasets.ImageFolder(os.path.join(root, "train"), transform=transform)
+            print(f"✅ 训练集: {len(dataset)}")
+        elif is_train == "val":
+            dataset = datasets.ImageFolder(os.path.join(root, "val"), transform=transform)
+            print(f"✅ 验证集: {len(dataset)}")
+        else:
+            dataset = datasets.ImageFolder(os.path.join(root, "test"), transform=transform)
+            print(f"✅ 测试集: {len(dataset)}")
+        print(f"📊 类别: {temp_ds.classes}")
         return dataset, nb_classes
 
     elif args.data_set == "NEU_DET":
         root = args.data_path
         nb_classes = 6
         full = datasets.ImageFolder(root, transform=transform)
-        train_len = int(0.8*len(full))
-        val_len = len(full)-train_len
+        train_len = int(0.8 * len(full))
+        val_len = len(full) - train_len
         train_ds, val_ds = random_split(full, [train_len, val_len], generator=torch.Generator().manual_seed(42))
-        if is_train=="train":
-            dataset=train_ds
+        if is_train == "train":
+            dataset = train_ds
             print(f"✅ NEU训练集: {len(dataset)}")
         else:
-            dataset=val_ds
+            dataset = val_ds
             print(f"✅ NEU验证集: {len(dataset)}")
         print(f"📊 类别: {full.classes}")
         return dataset, nb_classes
 
     else:
-        raise NotImplementedError()
+        raise NotImplementedError(f"未知的数据集选项: {args.data_set}")

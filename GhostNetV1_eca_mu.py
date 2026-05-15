@@ -1,7 +1,6 @@
 import torch
 import math
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.nn import init
 
 def _make_divisible(v, divisor=4, min_value=None):
@@ -14,7 +13,7 @@ def _make_divisible(v, divisor=4, min_value=None):
 
 # -------------------- 稳定增强 ECA 注意力（零初始化残差增强，避免破坏预训练特征） --------------------
 class ECAModule(nn.Module):
-    def __init__(self, channels, gamma=2, b=1, use_max=True, use_std=True, use_spatial=True):
+    def __init__(self, channels, gamma=2, b=1, use_max=True, use_spatial=False):
         super().__init__()
         t = int(abs(math.log2(channels) / gamma + b / gamma))
         kernel_size = t if t % 2 == 1 else t + 1
@@ -24,9 +23,7 @@ class ECAModule(nn.Module):
         self.use_max = use_max
         if use_max:
             self.max_pool = nn.AdaptiveMaxPool2d(1)
-        self.use_std = use_std
-        stat_count = 1 + int(use_max) + int(use_std)
-        self.stat_weights = nn.Parameter(torch.ones(stat_count))
+            self.pool_mix = nn.Parameter(torch.tensor(0.0))
         self.conv_local = nn.Conv1d(1, 1, kernel_size=kernel_size,
                                     padding=kernel_size // 2, bias=False)
         self.conv_global = nn.Conv1d(1, 1, kernel_size=large_kernel_size,
@@ -40,14 +37,11 @@ class ECAModule(nn.Module):
         self.act = nn.Sigmoid()
 
     def forward(self, x):
-        stats = [self.avg_pool(x).squeeze(-1).transpose(-1, -2)]
+        y = self.avg_pool(x).squeeze(-1).transpose(-1, -2)
         if self.use_max:
-            stats.append(self.max_pool(x).squeeze(-1).transpose(-1, -2))
-        if self.use_std:
-            stats.append(x.flatten(2).std(dim=-1, unbiased=False).unsqueeze(1))
-
-        stat_w = self.stat_weights.softmax(0)
-        y = sum(stat_w[i] * stats[i] for i in range(len(stats)))
+            max_y = self.max_pool(x).squeeze(-1).transpose(-1, -2)
+            mix = self.pool_mix.sigmoid()
+            y = mix * y + (1.0 - mix) * max_y
 
         branch_w = self.branch_weights.softmax(0)
         y = branch_w[0] * self.conv_local(y) + branch_w[1] * self.conv_global(y)
@@ -116,7 +110,7 @@ class GhostBottleneck(nn.Module):
             self.conv_dw = None
             self.bn_dw = None
 
-        self.eca = ECAModule(expand_size, use_max=True, use_std=True, use_spatial=True) if use_eca else nn.Identity()
+        self.eca = ECAModule(expand_size, use_max=True, use_spatial=False) if use_eca else nn.Identity()
         self.ghost2 = GhostModule(expand_size, out_size, relu=False)
 
         if stride == 1 and in_size == out_size:
@@ -152,45 +146,16 @@ class GhostBottleneck(nn.Module):
 
 #     def forward(self, x):
 #         return torch.cat([pool(x).flatten(1) for pool in self.pools], dim=1)
-class PyramidFusionHead(nn.Module):
-    def __init__(self, in_channels_list, out_channels, pyramid_channels=160, act=nn.ReLU):
+class MultiScaleGAP(nn.Module):
+    def __init__(self, in_channels, scales=(1, 2, 4)):
         super().__init__()
-        self.lateral_convs = nn.ModuleList([
-            nn.Sequential(
-                nn.Conv2d(in_chs, pyramid_channels, 1, bias=False),
-                nn.BatchNorm2d(pyramid_channels),
-                act(inplace=True),
-            )
-            for in_chs in in_channels_list
-        ])
-        self.smooth_convs = nn.ModuleList([
-            nn.Sequential(
-                nn.Conv2d(pyramid_channels, pyramid_channels, 3, padding=1,
-                          groups=pyramid_channels, bias=False),
-                nn.BatchNorm2d(pyramid_channels),
-                act(inplace=True),
-                nn.Conv2d(pyramid_channels, pyramid_channels, 1, bias=False),
-                nn.BatchNorm2d(pyramid_channels),
-                act(inplace=True),
-            )
-            for _ in in_channels_list
-        ])
-        self.level_weights = nn.Parameter(torch.ones(len(in_channels_list)))
-        self.proj = nn.Sequential(
-            nn.Linear(pyramid_channels * len(in_channels_list), out_channels, bias=True),
-            nn.LayerNorm(out_channels),
-            act(inplace=True),
-        )
+        self.pools = nn.ModuleList([nn.AdaptiveAvgPool2d(s) for s in scales])
+        self.weights = nn.Parameter(torch.ones(len(scales)) / len(scales))
 
-    def forward(self, features):
-        feats = [conv(x) for conv, x in zip(self.lateral_convs, features)]
-        for i in range(len(feats) - 2, -1, -1):
-            feats[i] = feats[i] + F.interpolate(feats[i + 1], size=feats[i].shape[-2:],
-                                                 mode="bilinear", align_corners=False)
-        feats = [smooth(x) for smooth, x in zip(self.smooth_convs, feats)]
-        w = self.level_weights.softmax(0)
-        pooled = [w[i] * feats[i].mean(dim=(-2, -1)) for i in range(len(feats))]
-        return self.proj(torch.cat(pooled, dim=1))
+    def forward(self, x):
+        feats = [p(x).mean([-2, -1]) for p in self.pools]
+        w = self.weights.softmax(0)
+        return sum(w[i] * feats[i] for i in range(len(feats)))
     
 # -------------------- GhostNetV1 + ECA --------------------
 class GhostNetV1(nn.Module):
@@ -221,8 +186,6 @@ class GhostNetV1(nn.Module):
         self.act1 = act(inplace=True)
 
         layers = []
-        feature_indices = []
-        feature_channels = []
         for k, exp_size, c, use_eca, s in cfgs:
             output_channel = _make_divisible(c * width, 4)
             hidden_channel = _make_divisible(exp_size * width, 4)
@@ -230,17 +193,11 @@ class GhostNetV1(nn.Module):
                                           output_channel, act, s,
                                           use_eca=bool(use_eca)))
             input_channel = output_channel
-            if len(layers) - 1 in (4, 10):
-                feature_indices.append(len(layers) - 1)
-                feature_channels.append(output_channel)
         output_channel = _make_divisible(960 * width, 4)
         layers.append(ConvBnAct(input_channel, output_channel, 1, act=act))
-        feature_indices.append(len(layers) - 1)
-        feature_channels.append(output_channel)
         self.stages = nn.Sequential(*layers)
 
-        self.feature_indices = set(feature_indices)
-        self.fpn_head = PyramidFusionHead(feature_channels, output_channel, act=act)
+        self.gap = MultiScaleGAP(output_channel)
         self.linear3 = nn.Linear(output_channel, 1280, bias=True)
         self.act2 = act(inplace=True)
         self.drop = nn.Dropout(dropout)
@@ -263,11 +220,7 @@ class GhostNetV1(nn.Module):
 
     def forward(self, x):
         out = self.act1(self.bn1(self.conv1(x)))
-        features = []
-        for i, stage in enumerate(self.stages):
-            out = stage(out)
-            if i in self.feature_indices:
-                features.append(out)
-        out = self.fpn_head(features)
+        out = self.stages(out)
+        out = self.gap(out)
         out = self.drop(self.act2(self.linear3(out)))
         return self.linear4(out)
