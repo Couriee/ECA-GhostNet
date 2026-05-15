@@ -1,6 +1,7 @@
 import torch
 import math
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.nn import init
 
 def _make_divisible(v, divisor=4, min_value=None):
@@ -75,16 +76,45 @@ class GhostBottleneck(nn.Module):
         out = self.ghost2(out)
         return out + self.shortcut(x)
 
-class MultiScaleGAP(nn.Module):
-    def __init__(self, in_channels, scales=(1, 2, 4)):
+class PyramidFusionHead(nn.Module):
+    def __init__(self, in_channels_list, out_channels, pyramid_channels=160, act=nn.ReLU):
         super().__init__()
-        self.pools = nn.ModuleList([nn.AdaptiveAvgPool2d(s) for s in scales])
-        self.weights = nn.Parameter(torch.ones(len(scales)) / len(scales))
+        self.lateral_convs = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv2d(in_chs, pyramid_channels, 1, bias=False),
+                nn.BatchNorm2d(pyramid_channels),
+                act(inplace=True),
+            )
+            for in_chs in in_channels_list
+        ])
+        self.smooth_convs = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv2d(pyramid_channels, pyramid_channels, 3, padding=1,
+                          groups=pyramid_channels, bias=False),
+                nn.BatchNorm2d(pyramid_channels),
+                act(inplace=True),
+                nn.Conv2d(pyramid_channels, pyramid_channels, 1, bias=False),
+                nn.BatchNorm2d(pyramid_channels),
+                act(inplace=True),
+            )
+            for _ in in_channels_list
+        ])
+        self.level_weights = nn.Parameter(torch.ones(len(in_channels_list)))
+        self.proj = nn.Sequential(
+            nn.Linear(pyramid_channels * len(in_channels_list), out_channels, bias=True),
+            nn.LayerNorm(out_channels),
+            act(inplace=True),
+        )
 
-    def forward(self, x):
-        feats = [p(x).mean([-2, -1]) for p in self.pools]
-        w = self.weights.softmax(0)
-        return sum(w[i] * feats[i] for i in range(len(feats)))
+    def forward(self, features):
+        feats = [conv(x) for conv, x in zip(self.lateral_convs, features)]
+        for i in range(len(feats) - 2, -1, -1):
+            feats[i] = feats[i] + F.interpolate(feats[i + 1], size=feats[i].shape[-2:],
+                                                 mode="bilinear", align_corners=False)
+        feats = [smooth(x) for smooth, x in zip(self.smooth_convs, feats)]
+        w = self.level_weights.softmax(0)
+        pooled = [w[i] * feats[i].mean(dim=(-2, -1)) for i in range(len(feats))]
+        return self.proj(torch.cat(pooled, dim=1))
 
 class GhostNetV1(nn.Module):
     def __init__(self, num_classes=3, act=nn.ReLU, width=1.0, dropout=0.2):
@@ -112,15 +142,23 @@ class GhostNetV1(nn.Module):
         self.bn1 = nn.BatchNorm2d(input_channel)
         self.act1 = act(inplace=True)
         layers = []
+        feature_indices = []
+        feature_channels = []
         for k, exp_size, c, s in cfgs:
             output_channel = _make_divisible(c * width, 4)
             hidden_channel = _make_divisible(exp_size * width, 4)
             layers.append(GhostBottleneck(k, input_channel, hidden_channel, output_channel, act, s))
             input_channel = output_channel
+            if len(layers) - 1 in (4, 10):
+                feature_indices.append(len(layers) - 1)
+                feature_channels.append(output_channel)
         output_channel = _make_divisible(960 * width, 4)
         layers.append(ConvBnAct(input_channel, output_channel, 1, act=act))
+        feature_indices.append(len(layers) - 1)
+        feature_channels.append(output_channel)
         self.stages = nn.Sequential(*layers)
-        self.gap = MultiScaleGAP(output_channel)
+        self.feature_indices = set(feature_indices)
+        self.fpn_head = PyramidFusionHead(feature_channels, output_channel, act=act)
         self.linear3 = nn.Linear(output_channel, 1280, bias=True)
         self.act2 = act(inplace=True)
         self.drop = nn.Dropout(dropout)
@@ -143,7 +181,11 @@ class GhostNetV1(nn.Module):
 
     def forward(self, x):
         out = self.act1(self.bn1(self.conv1(x)))
-        out = self.stages(out)
-        out = self.gap(out)
+        features = []
+        for i, stage in enumerate(self.stages):
+            out = stage(out)
+            if i in self.feature_indices:
+                features.append(out)
+        out = self.fpn_head(features)
         out = self.drop(self.act2(self.linear3(out)))
         return self.linear4(out)

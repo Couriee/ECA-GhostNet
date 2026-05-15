@@ -13,7 +13,7 @@ def _make_divisible(v, divisor=4, min_value=None):
 
 # -------------------- 稳定增强 ECA 注意力（零初始化残差增强，避免破坏预训练特征） --------------------
 class ECAModule(nn.Module):
-    def __init__(self, channels, gamma=2, b=1, use_max=True, use_spatial=False):
+    def __init__(self, channels, gamma=2, b=1, use_max=True, use_std=True, use_spatial=True):
         super().__init__()
         t = int(abs(math.log2(channels) / gamma + b / gamma))
         kernel_size = t if t % 2 == 1 else t + 1
@@ -23,7 +23,9 @@ class ECAModule(nn.Module):
         self.use_max = use_max
         if use_max:
             self.max_pool = nn.AdaptiveMaxPool2d(1)
-            self.pool_mix = nn.Parameter(torch.tensor(0.0))
+        self.use_std = use_std
+        stat_count = 1 + int(use_max) + int(use_std)
+        self.stat_weights = nn.Parameter(torch.ones(stat_count))
         self.conv_local = nn.Conv1d(1, 1, kernel_size=kernel_size,
                                     padding=kernel_size // 2, bias=False)
         self.conv_global = nn.Conv1d(1, 1, kernel_size=large_kernel_size,
@@ -37,11 +39,14 @@ class ECAModule(nn.Module):
         self.act = nn.Sigmoid()
 
     def forward(self, x):
-        y = self.avg_pool(x).squeeze(-1).transpose(-1, -2)
+        stats = [self.avg_pool(x).squeeze(-1).transpose(-1, -2)]
         if self.use_max:
-            max_y = self.max_pool(x).squeeze(-1).transpose(-1, -2)
-            mix = self.pool_mix.sigmoid()
-            y = mix * y + (1.0 - mix) * max_y
+            stats.append(self.max_pool(x).squeeze(-1).transpose(-1, -2))
+        if self.use_std:
+            stats.append(x.flatten(2).std(dim=-1, unbiased=False).unsqueeze(1))
+
+        stat_w = self.stat_weights.softmax(0)
+        y = sum(stat_w[i] * stats[i] for i in range(len(stats)))
 
         branch_w = self.branch_weights.softmax(0)
         y = branch_w[0] * self.conv_local(y) + branch_w[1] * self.conv_global(y)
@@ -110,7 +115,7 @@ class GhostBottleneck(nn.Module):
             self.conv_dw = None
             self.bn_dw = None
 
-        self.eca = ECAModule(expand_size, use_max=True, use_spatial=False) if use_eca else nn.Identity()
+        self.eca = ECAModule(expand_size, use_max=True, use_std=True, use_spatial=True) if use_eca else nn.Identity()
         self.ghost2 = GhostModule(expand_size, out_size, relu=False)
 
         if stride == 1 and in_size == out_size:
