@@ -4,6 +4,7 @@ import torch.nn as nn
 import torch.backends.cudnn as cudnn
 from torch.utils.data import DataLoader
 import os
+import timm
 import random
 import numpy as np
 import time
@@ -93,8 +94,8 @@ def create_model_with_pretrained(num_classes, pretrained_path, freeze_layers=Fal
     for name, p in model.named_parameters():
         print(name)
     
-    model = load_pretrained_weights(model, pretrained_path, strict=False)
-
+    # model = load_pretrained_weights(model, pretrained_path, strict=False)
+    model = timm.create_model('ghostnet_100', pretrained=True)
     if freeze_layers and freeze_ratio > 0:
         all_layers = list(model.parameters())
         freeze_num = int(len(all_layers) * freeze_ratio)
