@@ -31,7 +31,7 @@ EPOCHS = 120
 LR = 0.001  #0.0001
 WEIGHT_DECAY = 0.0001
 
-OUTPUT_DIR = f"./——————————————new_codex_{ttype}_new_120__2"
+OUTPUT_DIR = f"./——————fin————————new_codex_{ttype}_new_120__2"
 DEVICE = "cuda"
 NUM_WERS = 12
 SEED = 42

@@ -1,27 +1,50 @@
-import numpy as np
 import matplotlib.pyplot as plt
-plt.rcParams["font.sans-serif"] = ["SimHei"]
-plt.rcParams["axes.unicode_minus"] = False
+import numpy as np
 
-x = np.linspace(-5,5,500)
+# 5×5 输入矩阵（随机示例值）
+input_matrix = np.array([
+    [1, 2, 0, 1, 0],
+    [0, 1, 3, 2, 1],
+    [2, 0, 1, 0, 2],
+    [1, 3, 2, 1, 0],
+    [0, 1, 0, 2, 1]
+])
 
-# Sigmoid
-plt.subplot(1,3,1)
-plt.plot(x,1/(1+np.exp(-x)),c='r')
-plt.title('Sigmoid')
-plt.grid(True)
+# 3×3 卷积核
+kernel = np.array([
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1]
+])
 
-# Tanh
-plt.subplot(1,3,2)
-plt.plot(x,np.tanh(x),c='g')
-plt.title('Tanh')
-plt.grid(True)
+# 计算输出（步长=1）
+output_size = 5 - 3 + 1  # = 3
+output = np.zeros((output_size, output_size))
+for i in range(output_size):
+    for j in range(output_size):
+        output[i, j] = np.sum(input_matrix[i:i+3, j:j+3] * kernel)
 
-# ReLU
-plt.subplot(1,3,3)
-plt.plot(x,np.maximum(0,x),c='b')
-plt.title('ReLU')
-plt.grid(True)
+# 绘图
+fig, axes = plt.subplots(1, 3, figsize=(10, 4))
+
+axes[0].imshow(input_matrix, cmap='Blues')
+axes[0].set_title('输入 5×5')
+for i in range(5):
+    for j in range(5):
+        axes[0].text(j, i, input_matrix[i, j], ha='center', va='center')
+
+axes[1].imshow(kernel, cmap='Oranges')
+axes[1].set_title('卷积核 3×3')
+for i in range(3):
+    for j in range(3):
+        axes[1].text(j, i, kernel[i, j], ha='center', va='center')
+
+axes[2].imshow(output, cmap='Greens')
+axes[2].set_title('输出 3×3')
+for i in range(3):
+    for j in range(3):
+        axes[2].text(j, i, int(output[i, j]), ha='center', va='center')
 
 plt.tight_layout()
+plt.savefig('conv_example_5x5.png', dpi=150)
 plt.show()
