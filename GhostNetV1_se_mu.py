@@ -14,20 +14,24 @@ def _make_divisible(v, divisor=4, min_value=None):
 # -------------------- SE 注意力（零初始化残差门控，减少负优化） --------------------
 class SeModule(nn.Module):
     def __init__(self, in_size, reduction=4):
-        super(SeModule, self).__init__()
-        expand_size = _make_divisible(in_size // reduction, 4)
-        self.se = nn.Sequential(
-            nn.AdaptiveAvgPool2d(1),
-            nn.Conv2d(in_size, expand_size, kernel_size=1, bias=True),
+        super().__init__()
+        hidden_size = max(4, in_size // reduction)
+
+        self.avg_pool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Sequential(
+            nn.Linear(in_size, hidden_size, bias=True),
             nn.ReLU(inplace=True),
-            nn.Conv2d(expand_size, in_size, kernel_size=1, bias=True),
-            nn.Hardsigmoid()
+            nn.Linear(hidden_size, in_size, bias=True),
+            nn.Sigmoid()
         )
-        self.se_scale = nn.Parameter(torch.zeros(1))
 
     def forward(self, x):
-        gate = self.se(x)
-        return x * (1.0 + self.se_scale * (gate - 0.5) * 2.0)
+        b, c, _, _ = x.size()
+
+        y = self.avg_pool(x).view(b, c)
+        y = self.fc(y).view(b, c, 1, 1)
+
+        return x * y
 
 # -------------------- Ghost Module（官方 GhostNetV1 风格） --------------------
 class GhostModule(nn.Module):

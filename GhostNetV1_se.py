@@ -14,20 +14,24 @@ def _make_divisible(v, divisor=4, min_value=None):
 # -------------------- SE 注意力（零初始化残差门控，减少负优化） --------------------
 class SeModule(nn.Module):
     def __init__(self, in_size, reduction=4):
-        super(SeModule, self).__init__()
-        expand_size = _make_divisible(in_size // reduction, 4)
-        self.se = nn.Sequential(
-            nn.AdaptiveAvgPool2d(1),
-            nn.Conv2d(in_size, expand_size, kernel_size=1, bias=True),
+        super().__init__()
+        hidden_size = max(4, in_size // reduction)
+
+        self.avg_pool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Sequential(
+            nn.Linear(in_size, hidden_size, bias=True),
             nn.ReLU(inplace=True),
-            nn.Conv2d(expand_size, in_size, kernel_size=1, bias=True),
-            nn.Hardsigmoid()
+            nn.Linear(hidden_size, in_size, bias=True),
+            nn.Sigmoid()
         )
-        self.se_scale = nn.Parameter(torch.zeros(1))
 
     def forward(self, x):
-        gate = self.se(x)
-        return x * (1.0 + self.se_scale * (gate - 0.5) * 2.0)
+        b, c, _, _ = x.size()
+
+        y = self.avg_pool(x).view(b, c)
+        y = self.fc(y).view(b, c, 1, 1)
+
+        return x * y
 
 # -------------------- Ghost Module（官方 GhostNetV1 风格） --------------------
 class GhostModule(nn.Module):
@@ -68,12 +72,13 @@ class ConvBnAct(nn.Module):
 # -------------------- Ghost Bottleneck + SE（官方位置） --------------------
 class GhostBottleneck(nn.Module):
     def __init__(self, kernel_size, in_size, expand_size, out_size, act, stride, use_se=False):
-        super(GhostBottleneck, self).__init__()
+        super().__init__()
         self.ghost1 = GhostModule(in_size, expand_size, relu=True)
 
         if stride > 1:
-            self.conv_dw = nn.Conv2d(expand_size, expand_size, kernel_size, stride=stride,
-                                     padding=kernel_size // 2, groups=expand_size, bias=False)
+            self.conv_dw = nn.Conv2d(expand_size, expand_size, kernel_size,
+                                     stride=stride, padding=kernel_size//2,
+                                     groups=expand_size, bias=False)
             self.bn_dw = nn.BatchNorm2d(expand_size)
         else:
             self.conv_dw = None
@@ -86,8 +91,8 @@ class GhostBottleneck(nn.Module):
             self.shortcut = nn.Identity()
         else:
             self.shortcut = nn.Sequential(
-                nn.Conv2d(in_size, in_size, kernel_size, stride=stride,
-                          padding=kernel_size // 2, groups=in_size, bias=False),
+                nn.Conv2d(in_size, in_size, 3, stride=stride,   # ✅ 固定 3x3
+                          padding=1, groups=in_size, bias=False),
                 nn.BatchNorm2d(in_size),
                 nn.Conv2d(in_size, out_size, 1, bias=False),
                 nn.BatchNorm2d(out_size),
