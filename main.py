@@ -36,7 +36,7 @@ DEVICE = "cuda"
 NUM_WERS = 12
 SEED = 42
 
-PRETRAINED_PATH = "./300_act31_mobilenetv3_large.pth"
+PRETRAINED_PATH = ""
 
 FREEZE_LAYERS = False
 FREEZE_RATIO = 0
