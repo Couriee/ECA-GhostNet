@@ -74,16 +74,24 @@ class GhostBottleneck(nn.Module):
             out = self.bn_dw(self.conv_dw(out))
         out = self.ghost2(out)
         return out + self.shortcut(x)
-
+    
 class MultiScaleGAP(nn.Module):
-    def __init__(self, in_channels, scales=(1, 2, 4)):
+    def __init__(self, in_channels=None, scales=(1, 2, 4)):
         super().__init__()
-        self.pools = nn.ModuleList([nn.AdaptiveAvgPool2d(s) for s in scales])
+        self.scales = scales
+        self.pools = nn.ModuleList([
+            nn.AdaptiveAvgPool2d(s) for s in scales
+        ])
+
         self.weights = nn.Parameter(torch.ones(len(scales)) / len(scales))
 
     def forward(self, x):
-        feats = [p(x).mean([-2, -1]) for p in self.pools]
-        w = self.weights.softmax(0)
+        feats = [
+            pool(x).mean(dim=(-2, -1)) for pool in self.pools
+        ]
+
+        w = self.weights.softmax(dim=0)
+
         return sum(w[i] * feats[i] for i in range(len(feats)))
 
 class GhostNetV1(nn.Module):
