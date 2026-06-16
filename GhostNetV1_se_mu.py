@@ -108,16 +108,21 @@ class MultiScaleGAP(nn.Module):
     def __init__(self, in_channels=None, scales=(1, 2, 4)):
         super().__init__()
         self.scales = scales
-        self.pools = nn.ModuleList([
+        self.avg_pools = nn.ModuleList([
             nn.AdaptiveAvgPool2d(s) for s in scales
+        ])
+        self.max_pools = nn.ModuleList([
+            nn.AdaptiveMaxPool2d(s) for s in scales
         ])
 
         self.weights = nn.Parameter(torch.ones(len(scales)) / len(scales))
 
     def forward(self, x):
-        feats = [
-            pool(x).mean(dim=(-2, -1)) for pool in self.pools
-        ]
+        feats = []
+        for avg_pool, max_pool in zip(self.avg_pools, self.max_pools):
+            avg_feat = avg_pool(x).mean(dim=(-2, -1))
+            max_feat = max_pool(x).amax(dim=(-2, -1))
+            feats.append(0.5 * avg_feat + 0.5 * max_feat)
 
         w = self.weights.softmax(dim=0)
 
