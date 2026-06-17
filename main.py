@@ -12,16 +12,13 @@ from pathlib import Path
 from torch.utils.tensorboard import SummaryWriter
 
 from dataset import build_dataset
-from GhostNetV1_eca import GhostNetV1
+from GhostNetV1_eca_mu import GhostNetV1
 
 ttype = "eca"  # "cbam" | "se" | "eca" | "none"
 
-# ==================== 【火焰烟雾分类】 ====================
-# DATA_PATH = r"/root/sheji/dataset/FIRE-SMOKE-DATASET"
-# DATA_PATH = r"./dataset/FIRE-SMOKE-DATASET"
 
-# DATA_SET = "FIRE_SMOKE"
-DATA_PATH = r"./dataset/Fire Detection_split"
+DATA_PATH = r"./dataset/fin"
+
 DATA_SET = "FIRE_SMOKE_PRESPLIT"
 
 INPUT_SIZE = 224
@@ -31,25 +28,24 @@ EPOCHS = 120
 LR = 0.001  #0.0001
 WEIGHT_DECAY = 0.0001
 
-OUTPUT_DIR = f"./——————fin————————new_codex_{ttype}_new_120__2"
+OUTPUT_DIR = f"./output"
 DEVICE = "cuda"
 NUM_WERS = 12
-SEED = 42
+SEED = 41
 
-PRETRAINED_PATH = ""
+#本实验不使用预训练
+PRETRAINED_PATH = "./none"
 
 FREEZE_LAYERS = False
 FREEZE_RATIO = 0
-# ==================================================================
-###大修改在下面  set_seed
 
 def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-    cudnn.deterministic = False     #反了
-    cudnn.benchmark = True          #反了
+    cudnn.deterministic = False     
+    cudnn.benchmark = True         
 
 
 def load_pretrained_weights(model, pretrained_path, strict=False):
@@ -90,12 +86,7 @@ def load_pretrained_weights(model, pretrained_path, strict=False):
 
 def create_model_with_pretrained(num_classes, pretrained_path, freeze_layers=False, freeze_ratio=0):
     model = GhostNetV1(num_classes=num_classes)
-    
-    for name, p in model.named_parameters():
-        print(name)
-    
-    # model = load_pretrained_weights(model, pretrained_path, strict=False)
-    model = timm.create_model('ghostnet_100', pretrained=True)
+
     if freeze_layers and freeze_ratio > 0:
         all_layers = list(model.parameters())
         freeze_num = int(len(all_layers) * freeze_ratio)
@@ -147,7 +138,7 @@ def get_param_groups(model, attn_type: str = "none"):
     attn_keys_map = {
         "cbam": ['fc1', 'fc2', 'sp_conv'],
         "se":   ['se.se', 'se_scale'],
-        "eca":  [],
+        "eca":  ['eca'],
          "cbam": ['channel_att.mlp', 'spatial_att.conv'],   
          }
     attn_keys = attn_keys_map.get(attn_type, [])
@@ -246,7 +237,6 @@ def main():
         freeze_ratio=FREEZE_RATIO,
     ).to(DEVICE)
 
-    # ✅ 修复1：传入 ttype，分组学习率真正生效
     optimizer = torch.optim.AdamW(
         get_param_groups(model, attn_type=ttype),
         weight_decay=WEIGHT_DECAY
@@ -257,10 +247,6 @@ def main():
     cosine = CosineAnnealingLR(optimizer, T_max=EPOCHS - 10, eta_min=5e-6)
     scheduler = SequentialLR(optimizer, schedulers=[warmup, cosine], milestones=[10])
 
-    #修改
-    # scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-    #     optimizer, T_max=EPOCHS, eta_min=5e-6
-    # )
 
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
 
@@ -303,7 +289,6 @@ def main():
             log_file.write(best_msg + "\n")
             log_file.flush()
 
-    # ✅ 修复2：训练结束后加载 best_model 重新跑测试集，结果才准确
     print("\n加载最佳模型，评估测试集...")
     best_ckpt = torch.load(best_model_path, map_location=DEVICE)
     model.load_state_dict(best_ckpt['model_state_dict'])
@@ -315,7 +300,7 @@ def main():
     final_msg = (f"\n总耗时: {(time.time() - start_time) / 60:.2f} 分钟\n"
                  f"注意力类型: {ttype.upper()}\n"
                  f"最佳验证准确率 (Epoch {best_ckpt['epoch']}): {best_val:.2f}%\n"
-                 f"最佳模型测试准确率: {best_test_acc:.2f}%\n")   # ← 这才是正确的对比数字
+                 f"最佳模型测试准确率: {best_test_acc:.2f}%\n") 
     print(final_msg)
     log_file.write(final_msg)
     log_file.close()

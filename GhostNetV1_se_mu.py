@@ -11,7 +11,6 @@ def _make_divisible(v, divisor=4, min_value=None):
         new_v += divisor
     return new_v
 
-# -------------------- SE 注意力（零初始化残差门控，减少负优化） --------------------
 class SeModule(nn.Module):
     def __init__(self, in_size, reduction=4):
         super().__init__()
@@ -33,7 +32,6 @@ class SeModule(nn.Module):
 
         return x * y
 
-# -------------------- Ghost Module（官方 GhostNetV1 风格） --------------------
 class GhostModule(nn.Module):
     def __init__(self, inp, oup, kernel_size=1, ratio=2, dw_size=3, stride=1, relu=True):
         super(GhostModule, self).__init__()
@@ -69,7 +67,6 @@ class ConvBnAct(nn.Module):
     def forward(self, x):
         return self.act(self.bn(self.conv(x)))
 
-# -------------------- Ghost Bottleneck + SE（官方位置） --------------------
 class GhostBottleneck(nn.Module):
     def __init__(self, kernel_size, in_size, expand_size, out_size, act, stride, use_se=False):
         super(GhostBottleneck, self).__init__()
@@ -122,13 +119,12 @@ class MultiScaleGAP(nn.Module):
         for avg_pool, max_pool in zip(self.avg_pools, self.max_pools):
             avg_feat = avg_pool(x).mean(dim=(-2, -1))
             max_feat = max_pool(x).amax(dim=(-2, -1))
-            feats.append(0.5 * avg_feat + 0.5 * max_feat)
+            feats.append(0.95 * avg_feat + 0.05 * max_feat)
 
         w = self.weights.softmax(dim=0)
 
         return sum(w[i] * feats[i] for i in range(len(feats)))
 
-# -------------------- GhostNetV1 + SE + 多尺度池化（官方 cfg） --------------------
 class GhostNetV1(nn.Module):
     def __init__(self, num_classes=3, act=nn.ReLU, use_se=True, width=1.0, dropout=0.2):
         super().__init__()

@@ -11,7 +11,6 @@ def _make_divisible(v, divisor=4, min_value=None):
         new_v += divisor
     return new_v
 
-# -------------------- 稳定增强 ECA 注意力 --------------------
 class ECAModule(nn.Module):
     def __init__(self, channels, gamma=2, b=1):
         super().__init__()

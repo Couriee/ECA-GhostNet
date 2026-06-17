@@ -93,7 +93,7 @@ class MultiScaleGAP(nn.Module):
         for avg_pool, max_pool in zip(self.avg_pools, self.max_pools):
             avg_feat = avg_pool(x).mean(dim=(-2, -1))
             max_feat = max_pool(x).amax(dim=(-2, -1))
-            feats.append(0.5 * avg_feat + 0.5 * max_feat)
+            feats.append(0.95 * avg_feat + 0.05 * max_feat)
 
         w = self.weights.softmax(dim=0)
 

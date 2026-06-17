@@ -11,7 +11,6 @@ def _make_divisible(v, divisor=4, min_value=None):
         new_v += divisor
     return new_v
 
-# -------------------- 稳定增强 ECA 注意力（零初始化残差增强，避免破坏预训练特征） --------------------
 class ECAModule(nn.Module):
     def __init__(self, channels, gamma=2, b=1):
         super().__init__()
@@ -127,7 +126,7 @@ class MultiScaleGAP(nn.Module):
         for avg_pool, max_pool in zip(self.avg_pools, self.max_pools):
             avg_feat = avg_pool(x).mean(dim=(-2, -1))
             max_feat = max_pool(x).amax(dim=(-2, -1))
-            feats.append(0.5 * avg_feat + 0.5 * max_feat)
+            feats.append(0.95 * avg_feat + 0.05 * max_feat)
 
         w = self.weights.softmax(dim=0)
 
